@@ -1,0 +1,662 @@
+
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{amsmath,amssymb}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  urlcolor=blue,
+  citecolor=black
+}
+
+% VHDL listings style
+\lstdefinelanguage{VHDL}%
+  {morekeywords=[1]{library,use,all,entity,is,port,in,out,inout,buffer,end,architecture,of,begin,process,if,then,elsif,else,case,when,others,signal,variable,component,port,map,generate,downto,to,not,and,or,xor,nand,nor,with,select,wait,for,loop,rising_edge,falling_edge,constant},
+   sensitive=true,
+   morecomment=[l]--,
+   morestring=[b]"
+  }
+
+\lstset{
+  language=VHDL,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\bfseries\color{black},
+  commentstyle=\itshape\color{gray!70!black},
+  stringstyle=\color{blue!60!black},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  stepnumber=1,
+  numbersep=6pt,
+  tabsize=2,
+  showstringspaces=false,
+  breaklines=true,
+  frame=single,
+  framerule=0.5pt,
+  columns=fullflexible
+}
+
+\title{\textbf {In the name of god}\\ Single-Cycle RISC-V Subset CPU\\\large  Report}
+\author{Student: \textit{Abdul matin ahmadi} \quad ID: \textit{40023138}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report documents the design and verification of a single-cycle CPU implementing a small subset of the RISC-V . The datapath contains the following components built in with VHDL code in vivado : \textbf{PC}, \textbf{Instruction Memory}, \textbf{Immediate Generator}, \textbf{Register File}, \textbf{ALU}, \textbf{ALU MUX}, \textbf{Data Memory}, and a \textbf{Control Unit}. A \textbf{Top Module} wires the datapath; a testbench drives a free-running clock for behavioral simulation in Vivado. Four short programs (``Code 1--4'') are executed to validate arithmetic, logic, and memory operations.
+\end{abstract}
+
+\tableofcontents
+
+\section{Project Overview}
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{Goal:} Implement and simulate a single-cycle RISC-V subset core in VHDL suitable for behavioral simulation.
+  \item \textbf{Supported instructions:} R-type \{ADD, SUB, AND, OR\}, I-type \{ADDI, ANDI, ORI\}, and memory \{LW, SW\}.
+  \item \textbf{Word size:} 32-bit data; byte-addressed memories.
+\end{itemize}
+
+\section{Datapath and Control}
+Figur1 shows the target datapath used for this design (adapted from the project handout).
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\linewidth]{path.png}
+  \caption{Single-cycle datapath used in this project.}
+  \label{fig:datapath}
+\end{figure}
+
+\subsection{Control Signals}
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{BSel} --- selects ALU operand B: register B (0) or sign-extended immediate (1).
+  \item \textbf{ALUsel[1:0]} --- picks ALU operation: 00=ADD, 01=SUB, 10=AND, 11=OR.
+  \item \textbf{RegWEn} --- enables register writeback.
+  \item \textbf{MemRW} --- Data memory control: 1=write (SW), 0=read (LW/none).
+  \item \textbf{WBSel} --- Writeback select: 0=ALU result, 1=Data memory read.
+\end{itemize}
+
+
+\section{ Design }
+
+\subsection{Program Counter (PC)}
+\textbf{Interface:} \texttt{clk} (in), \texttt{curr\_PC[5:0]} (out). The PC increments by 4 every rising edge.
+\begin{lstlisting}[caption={PC.vhd}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity PC is
+  Port ( clk : in std_logic;
+         curr_PC : out std_logic_vector(5 downto 0) );
+end PC;
+
+architecture Behavioral of PC is
+  signal PC_reg : std_logic_vector(5 downto 0) := (others => '0');
+begin
+  process(clk) begin
+    if rising_edge(clk) then
+      PC_reg <= std_logic_vector(unsigned(PC_reg) + 4);
+    end if;
+  end process;
+  curr_PC <= PC_reg;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Instruction Memory (IMEM)}
+64 bytes (byte addressed), combinational read of 32-bit words from \texttt{Address}.
+\begin{lstlisting}[caption={InstMem (template)}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity InstMem is
+  Port ( Address : in  std_logic_vector(5 downto 0);
+         Instruction : out std_logic_vector(31 downto 0) );
+end InstMem;
+
+architecture Behavioral of InstMem is
+  type memory_array is array (0 to 63) of std_logic_vector(7 downto 0);
+  signal rom : memory_array := (
+    0=>x"01",1=>x"40",2=>x"00",3=>x"93",  -- addi x1,x0,20  (example)
+    4=>x"FF",5=>x"B0",6=>x"81",7=>x"13",  -- addi x2,x1,-5
+    8=>x"00",9=>x"F0",10=>x"F1",11=>x"93",-- andi x3,x1,0x0F
+    12=>x"00",13=>x"11",14=>x"62",15=>x"13",
+    others => x"00"
+  );
+begin
+  process(Address)
+    variable a : integer;
+  begin
+    a := to_integer(unsigned(Address));
+    if a <= 60 then
+      Instruction <= rom(a) & rom(a+1) & rom(a+2) & rom(a+3);
+    else
+      Instruction <= (others=>'0');
+    end if;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Immediate Generator}
+Sign-extends 12-bit immediate to 32 bits.
+\begin{lstlisting}[caption={ImmediateGen}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity ImmediateGen is
+  Port ( input  : in  std_logic_vector(11 downto 0);
+         output : out std_logic_vector(31 downto 0) );
+end ImmediateGen;
+
+architecture Behavioral of ImmediateGen is
+begin
+  process(input) begin
+    if input(11)='0' then
+      output <= (19 downto 0=>'0') & input;
+    else
+      output <= (19 downto 0=>'1') & input;
+    end if;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Register File}
+32 $\times$ 32-bit, two asynchronous read ports and one synchronous write port; x0 is hardwired to zero.
+\begin{lstlisting}[caption={RegisterFile}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity RegisterFile is
+  Port ( clk     : in std_logic;
+         RegWEn  : in std_logic;
+         AddressA, AddressB, AddressD : in std_logic_vector(4 downto 0);
+         DataD   : in std_logic_vector(31 downto 0);
+         DataA   : out std_logic_vector(31 downto 0);
+         DataB   : out std_logic_vector(31 downto 0) );
+end RegisterFile;
+
+architecture Behavioral of RegisterFile is
+  type reg_array is array (0 to 31) of std_logic_vector(31 downto 0);
+  signal registers : reg_array := (others => x"00000000");
+begin
+  DataA <= registers(to_integer(unsigned(AddressA)));
+  DataB <= registers(to_integer(unsigned(AddressB)));
+  process(clk) begin
+    if rising_edge(clk) then
+      if RegWEn='1' and AddressD/="00000" then
+        registers(to_integer(unsigned(AddressD))) <= DataD;
+      end if;
+    end if;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{ALU}
+\begin{lstlisting}[caption={ALU}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity ALU is
+  Port ( A,B : in std_logic_vector(31 downto 0);
+         ALUsel : in std_logic_vector(1 downto 0);
+         Output : out std_logic_vector(31 downto 0) );
+end ALU;
+
+architecture Behavioral of ALU is
+begin
+  process(A,B,ALUsel) begin
+    case ALUsel is
+      when "00" => Output <= std_logic_vector(signed(A)+signed(B));
+      when "01" => Output <= std_logic_vector(signed(A)-signed(B));
+      when "10" => Output <= A and B;
+      when "11" => Output <= A or B;
+      when others => Output <= (others=>'0');
+    end case;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{ALU Operand MUX}
+\begin{lstlisting}[caption={ALU\_MUX}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity ALU_MUX is
+  Port ( DataB, Imm : in std_logic_vector(31 downto 0);
+         Sel        : in std_logic;
+         MUXout     : out std_logic_vector(31 downto 0) );
+end ALU_MUX;
+
+architecture Behavioral of ALU_MUX is
+begin
+  process(DataB,Imm,Sel) begin
+    if Sel='0' then MUXout<=DataB; else MUXout<=Imm; end if;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Data Memory (DMEM)}
+Byte-addressed, synchronous write and combinational read of 32-bit words.
+\begin{lstlisting}[caption={Data\_MEM}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity DataMem is
+  Port ( clk   : in std_logic;
+         Addr  : in std_logic_vector(31 downto 0);
+         DataW : in std_logic_vector(31 downto 0);
+         MemRW : in std_logic; -- 1=write (SW), 0=read (LW)
+         DataR : out std_logic_vector(31 downto 0) );
+end DataMem;
+
+architecture Behavioral of DataMem is
+  type ram_array is array (0 to 63) of std_logic_vector(7 downto 0);
+  signal ram : ram_array := (others => (others=>'0'));
+begin
+  -- synchronous write, byte addressed
+  process(clk)
+    variable a : integer;
+  begin
+    if rising_edge(clk) then
+      a := to_integer(unsigned(Addr(5 downto 0)));
+      if MemRW='1' and a <= 60 then
+        ram(a)   <= DataW(31 downto 24);
+        ram(a+1) <= DataW(23 downto 16);
+        ram(a+2) <= DataW(15 downto 8);
+        ram(a+3) <= DataW(7 downto 0);
+      end if;
+    end if;
+  end process;
+
+  -- combinational read (word)
+  with to_integer(unsigned(Addr(5 downto 0))) select
+    DataR <= ram(to_integer(unsigned(Addr(5 downto 0)))) &
+             ram(to_integer(unsigned(Addr(5 downto 0)))+1) &
+             ram(to_integer(unsigned(Addr(5 downto 0)))+2) &
+             ram(to_integer(unsigned(Addr(5 downto 0)))+3);
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Control Unit}
+Decodes opcode/funct3/funct7 and drives control signals for all supported instructions.
+\begin{lstlisting}[caption={ControlUnit (with LW/SW)}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+
+entity ControlUnit is
+  Port ( Instruction : in  std_logic_vector(31 downto 0);
+         BSel        : out std_logic;
+         ALUsel      : out std_logic_vector(1 downto 0);
+         RegWEn      : out std_logic;
+         MemRW       : out std_logic;
+         WBSel       : out std_logic );
+end ControlUnit;
+
+architecture Behavioral of ControlUnit is
+  signal opcode : std_logic_vector(6 downto 0);
+  signal funct3 : std_logic_vector(2 downto 0);
+  signal funct7 : std_logic_vector(6 downto 0);
+begin
+  opcode <= Instruction(6 downto 0);
+  funct3 <= Instruction(14 downto 12);
+  funct7 <= Instruction(31 downto 25);
+
+  process(opcode,funct3,funct7) begin
+    -- defaults (NOP)
+    BSel<='0'; ALUsel<="00"; RegWEn<='0'; MemRW<='0'; WBSel<='0';
+
+    if opcode="0110011" then
+      BSel<='0'; RegWEn<='1'; WBSel<='0'; MemRW<='0';
+      case funct3 is
+        when "000" => if funct7="0000000" then ALUsel<="00";
+                      elsif funct7="0100000" then ALUsel<="01"; end if;
+        when "111" => ALUsel<="10";
+        when "110" => ALUsel<="11";
+        when others => null;
+      end case;
+
+    elsif opcode="0010011" then -- I-type
+      BSel<='1'; RegWEn<='1'; WBSel<='0'; MemRW<='0';
+      case funct3 is
+        when "000" => ALUsel<="00"; -- ADDI
+        when "111" => ALUsel<="10"; -- ANDI
+        when "110" => ALUsel<="11"; -- ORI
+        when others => null;
+      end case;
+
+    elsif opcode="0000011" then -- LW
+      BSel<='1'; ALUsel<="00"; RegWEn<='1'; WBSel<='1'; MemRW<='0';
+
+    elsif opcode="0100011" then -- SW
+      BSel<='1'; ALUsel<="00"; RegWEn<='0'; WBSel<='0'; MemRW<='1';
+
+    else
+      -- unsupported: keep defaults
+      null;
+    end if;
+  end process;
+end Behavioral;
+\end{lstlisting}
+
+\subsection{Top Module(RISCV)}
+Wires all components and forms the writeback path.
+\begin{lstlisting}[caption={TopModule (core wiring)}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity RISCV is
+  Port ( clk : in std_logic );
+end TopModule;
+
+architecture RTL of RISCV is
+  -- Fetch
+  signal PC_out   : std_logic_vector(5 downto 0);
+  signal Instr    : std_logic_vector(31 downto 0);
+
+  -- Decode fields
+  signal rs1  : std_logic_vector(4 downto 0);
+  signal rs2  : std_logic_vector(4 downto 0);
+  signal rd   : std_logic_vector(4 downto 0);
+  signal immI : std_logic_vector(11 downto 0);
+
+  -- Register file
+  signal DataA, DataB : std_logic_vector(31 downto 0);
+  signal RegWData     : std_logic_vector(31 downto 0);
+
+  -- Control
+  signal BSel, RegWEn, MemRW, WBSel : std_logic;
+  signal ALUsel : std_logic_vector(1 downto 0);
+
+  -- Execute / Memory
+  signal Imm32, ALUinB, ALUres, DMEM_out : std_logic_vector(31 downto 0);
+begin
+  -- Field extraction
+  rs1  <= Instr(19 downto 15);
+  rs2  <= Instr(24 downto 20);
+  rd   <= Instr(11 downto 7);
+  immI <= Instr(31 downto 20);
+
+  -- Fetch
+  U_PC   : entity work.PC       port map (clk=>clk, curr_PC=>PC_out);
+  U_IMEM : entity work.InstMem  port map (Address=>PC_out, Instruction=>Instr);
+
+  -- Decode
+  U_RF : entity work.RegisterFile
+    port map ( clk=>clk, RegWEn=>RegWEn,
+               AddressA=>rs1, AddressB=>rs2, AddressD=>rd,
+               DataD=>RegWData, DataA=>DataA, DataB=>DataB );
+
+  U_Imm : entity work.ImmediateGen port map (input=>immI, output=>Imm32);
+  U_CU  : entity work.ControlUnit
+    port map ( Instruction=>Instr, BSel=>BSel, ALUsel=>ALUsel,
+               RegWEn=>RegWEn, MemRW=>MemRW, WBSel=>WBSel );
+
+  -- Execute
+  U_AM  : entity work.ALU_MUX port map (DataB=>DataB, Imm=>Imm32, Sel=>BSel, MUXout=>ALUinB);
+  U_ALU : entity work.ALU     port map (A=>DataA, B=>ALUinB, ALUsel=>ALUsel, Output=>ALUres);
+
+  -- Data Memory
+  U_DMEM: entity work.DataMem port map ( clk=>clk, Addr=>ALUres, DataW=>DataB,
+                                        MemRW=>MemRW, DataR=>DMEM_out );
+
+  -- Writeback
+  RegWData <= DMEM_out when WBSel='1' else ALUres;
+end RTL;
+\end{lstlisting}
+
+\section{Verification \& Testbench}
+\subsection{Testbench Structure}
+A simple testbench provides a free-running clock and instantiates \texttt{TopModule}. The simulation ends after a fixed time.
+\begin{lstlisting}[caption={RISCV\_tb}]
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity RISCV_tb is
+end RISCV_tb;
+
+architecture behavior of RISCV_tb is
+
+component RISCV
+port (
+      clk : in std_logic
+      );
+end component;
+
+      signal clk : std_logic := '0';
+
+      constant clk_period : time := 10 ns;
+
+begin
+      inst: RISCV
+      port map (
+      clk => clk
+);
+
+clk_gen: process
+begin
+     while true loop
+     clk <= '0';
+     wait for clk_period / 2;
+     clk <= '1';
+    wait for clk_period / 2;
+end loop;
+end process;
+
+proc: process
+begin
+    wait for 1000 ns; 
+    wait;
+end process;
+
+end behavior;
+
+\end{lstlisting}
+
+\subsection{Simulation Strategy}
+\begin{enumerate}[leftmargin=1.2em]
+  \item Load the desired program by editing the IMEM contents (addresses 0--15).
+  \item Run behavioral simulation; observe: PC, Instruction, control signals (RegWEn, MemRW, WBSel), ALU result, write-back data.
+  \item Probe registers \texttt{registers(1..5)} to confirm expected values (Table~\ref{tab:codes}).
+\end{enumerate}
+
+
+
+\section{Results and simulation}
+Screenshots of the waveforms for Code 1--4 demonstrate correctness (PC increments, control signals assert at the right time, and register/memory values match the expected outcomes listed earlier).
+
+\section{Conclusion}
+A single-cycle RISC-V subset CPU was implemented and verified in VHDL. The modular structure enables straightforward extension (e.g., SLT, XORI, branches). Memory and register interfaces comply with RV32I conventions for a teaching-oriented core.
+
+\section*{Instruction Set Subset and Test Programs}
+The project validates the core by running four short programs. Table~\ref{tab:codes} summarizes the programs and expected results (final register values).
+
+Example IMEM initialization for Codes 1--4 (each instruction occupies 4 bytes starting at address 0).
+
+\begin{table}[h]
+	\centering
+	\caption{Test programs and expected outcomes.}
+	\label{tab:codes}
+	\begin{tabular}{@{}ll@{}}
+		\toprule
+		\textbf{Code 1} & \texttt{addi x1,x0,5; addi x2,x0,10; add x4,x1,x2; add x5,x2,x3} \\
+		\textbf{Expected} & x1=5, x2=10, x4=15, x5=10 (x3=0) \\ \midrule
+		\textbf{Code 2} & \texttt{addi x1,x0,20; addi x2,x1,-5; andi x3,x1,0x0F; ori x4,x2,0x01} \\
+		\textbf{Expected} & x1=20, x2=15, x3=4, x4=15 \\ \midrule
+		\textbf{Code 3} & \texttt{addi x1,x0,10; addi x2,x0,20; sw x1,0(x2); lw x3,0(x2)} \\
+		\textbf{Expected} & x1=10, x2=20, Mem[x2]=10, x3=10 \\ \midrule
+		\textbf{Code 4} & \texttt{addi x1,x0,15; addi x2,x0,25; sw x1,0(x2); lw x3,0(x2); ori x4,x3,1} \\
+		\textbf{Expected} & x1=15, x2=25, Mem[x2]=15, x3=15, x4=15 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+\subsection*{Simulation Result : code1}
+Simulation results confirm that instruction fetches occur correctly, but the
+output words appear with reversed byte order. For example, instead of the expected
+\texttt{0x00500093} (addi x1, x0, 5), the simulation shows
+\texttt{0x05000093}. This discrepancy is caused by the concatenation order
+in the VHDL code, which places the lowest memory address as the most
+significant byte, creating an endianness mismatch.
+
+\subsection*{Correction}
+To resolve this issue, the concatenation order in the memory access process must be
+reversed so that the lowest memory address corresponds to the least significant byte.
+The corrected instruction fetch assignment is:
+\begin{itemize}[leftmargin=1.2em]
+  \item \text{Code 1:} \texttt{00500093, 00A00113, 002081B3, 00310233}
+  \begin{figure}[h]
+  	\centering
+  	\includegraphics[width=0.95\linewidth]{code1.png}
+  	\caption{Single-cycle datapath used in this project.}
+  	\label{fig:datapath}
+  \end{figure}
+  \subsection*{simulation result : code2}
+  
+  The instruction memory (\texttt{InstMem}) was initialized with four RISC-V instructions: \texttt{addi x1, x0, 20} (0x01400093), \texttt{addi x2, x1, -5} (0xFFB08113), \texttt{andi x3, x1, 0x0F} (0x00F0F193), and \texttt{ori x4, x2, 0x01} (0x00116213). Each instruction was stored in little-endian format, with the least significant byte at the lowest address.
+  
+  Simulation results confirm that the Program Counter (PC) increments by four, correctly fetching word-aligned instructions from addresses 0x00, 0x04, 0x08, and 0x0C. The corresponding outputs observed in the waveform are \texttt{0x01400093}, \texttt{0xFFB08113}, \texttt{0x00F0F193}, and \texttt{0x00116213}, which match the expected encodings.
+  
+  The register addresses and immediate values are decoded properly: for example, the instruction \texttt{andi x3, x1, 0x0F} loads the immediate value \texttt{0x0F} and applies it to register \texttt{x1}, as observed in the simulation signals. The write-back enable (\texttt{RegWEn}) is correctly asserted when instructions write to a destination register.
+  
+  In summary, the memory initialization, instruction fetch, and execution path work as intended, and the simulation verifies correct handling of immediate operations and logical instructions in the processor datapath. 
+  
+  \item \text{Code 2:} \texttt{01400093, FFB08113, 00F0F193, 00116213}
+    \begin{figure}[h]
+  	\centering
+  	\includegraphics[width=0.95\linewidth]{code2.png}
+  	\caption{Single-cycle datapath used in this project.}
+  	\label{fig:datapath}
+  \end{figure}
+  \subsection*{ simulation: code3}
+    \item \text{Code 3:} \texttt{00A00093, 01400113, 00112023, 00012183}
+  \begin{enumerate}
+  	\item \texttt{addi x1, x0, 10}: Loads the constant 10 into register \texttt{x1}.
+  	\item \texttt{addi x2, x0, 20}: Loads the constant 20 into register \texttt{x2}.
+  	\item \texttt{sw x1, 0(x2)}: Stores the value of \texttt{x1} (10) into memory at address held in \texttt{x2} (20).
+  	\item \texttt{lw x3, 0(x2)}: Loads the word at memory[20] into \texttt{x3}, expected result = 10.
+  \end{enumerate}
+  
+
+  From the waveform:
+  
+  \begin{itemize}
+  	\item The Program Counter (\texttt{PC}) increments by 4 each clock cycle: 0x00, 0x04, 0x08, 0x0C, confirming instruction word-alignment.
+  	\item At \texttt{PC = 0x00}, instruction \texttt{0x00A00093} is fetched, and \texttt{x1 = 0x0000000A}.
+  	\item At \texttt{PC = 0x04}, instruction \texttt{0x01400113} is fetched, and \texttt{x2 = 0x00000014}.
+  	\item At \texttt{PC = 0x08}, instruction \texttt{0x00112023} is executed, writing \texttt{x1 (10)} into memory address 20.
+  	\item At \texttt{PC = 0x0C}, instruction \texttt{0x00012183} is executed, loading memory[20] into \texttt{x3}, thus \texttt{x3 = 0x0000000A}.
+  \end{itemize}
+  
+  The register file trace confirms:
+  \begin{itemize}
+  	\item \texttt{x1 = 0xA} after first instruction.
+  	\item \texttt{x2 = 0x14} after second instruction.
+  	\item Memory location 0x14 updated with value 0xA.
+  	\item \texttt{x3 = 0xA} after the load instruction.
+  \end{itemize}
+  
+
+  The simulation results match the expected behavior of the RISC-V instruction sequence. The processor correctly:
+  \begin{enumerate}
+  	\item Loaded immediate values into registers.
+  	\item Stored a register value into memory.
+  	\item Loaded a word from memory into a different register.
+  \end{enumerate}
+  This validates the instruction fetch, decode, and execution pipeline for these instructions.
+
+    \begin{figure}[h]
+  	\centering
+  	\includegraphics[width=0.95\linewidth]{code3.png}
+  	\caption{Single-cycle datapath used in this project.}
+  	\label{fig:datapath}
+  \end{figure}
+  \subsection*{ simulation: code4}
+  \item \text{Code 4:} \texttt{00F00093, 01900113, 00112023, 00012183, 0011E213}
+  
+
+  \begin{enumerate}
+  	\item \textbf{addi x1, x0, 15}  
+  	Places the constant 15 into register \texttt{x1}.
+  	\[
+  	x1 = 0x0000000F
+  	\]
+  	\item \textbf{addi x2, x0, 25}  
+  	Places the constant 25 into register \texttt{x2}.
+  	\[
+  	x2 = 0x00000019
+  	\]
+  	\item \textbf{sw x1, 0(x2)}  
+  	Stores the value of \texttt{x1} (15) into memory at address held in \texttt{x2} (25).
+  	\[
+  	\text{MEM}[0x19] = 0x0000000F
+  	\]
+  	\item \textbf{lw x3, 0(x2)}  
+  	Loads the word from memory[25] into register \texttt{x3}.
+  	\[
+  	x3 = 0x0000000F
+  	\]
+  	\item \textbf{ori x4, x3, 0x01}  
+  	Performs a bitwise OR between \texttt{x3} and 0x01, storing the result in \texttt{x4}.  
+  	Since \texttt{x3 = 0xF}, the result is:
+  	\[
+  	x4 = 0x0000000F \;|\; 0x00000001 = 0x0000000F
+  	\]
+  	(no change since the least significant bit was already set).
+  \end{enumerate}
+  
+
+  The waveform confirms:
+  
+  \begin{itemize}
+  	\item \textbf{PC progression:} increments by 4 each cycle: 0x00, 0x04, 0x08, 0x0C, 0x10.  
+  	\item \textbf{Instruction fetch:} 
+  	\begin{itemize}
+  		\item PC=0x00 $\rightarrow$ 0x00F00093 (addi)  
+  		\item PC=0x04 $\rightarrow$ 0x01900113 (addi)  
+  		\item PC=0x08 $\rightarrow$ 0x00112023 (sw)  
+  		\item PC=0x0C $\rightarrow$ 0x00012183 (lw)  
+  		\item PC=0x10 $\rightarrow$ 0x0011E213 (ori)  
+  	\end{itemize}
+  	\item \textbf{Register updates:}  
+  	\begin{itemize}
+  		\item \texttt{x1 = 0x0F} after first instruction.  
+  		\item \texttt{x2 = 0x19} after second instruction.  
+  		\item Memory[0x19] = 0x0F after store.  
+  		\item \texttt{x3 = 0x0F} after load.  
+  		\item \texttt{x4 = 0x0F} after ORI.  
+  	\end{itemize}
+  	\item \textbf{Data buses:} Correct addresses and data values are driven during store/load instructions.  
+  \end{itemize}
+  
+
+  The simulation confirms correct execution of the five-instruction program. The processor:
+  \begin{enumerate}
+  	\item Correctly fetched and decoded RISC-V instructions.
+  	\item Executed immediate arithmetic, memory store/load, and logical operations.
+  	\item Updated registers and memory consistently with the instruction semantics.
+  \end{enumerate}
+  
+  This validates the instruction pipeline and memory interface for a larger instruction set, extending the previous test with a logical operation (\texttt{ori}).
+    \begin{figure}[h]
+  	\centering
+  	\includegraphics[width=0.95\linewidth]{code4.png}
+  	\caption{Single-cycle datapath used in this project.}
+  	\label{fig:datapath}
+  \end{figure}
+\end{itemize}
+
+\end{document}
